@@ -31,7 +31,7 @@ Spring Boot 3 + MyBatis-Plus + MySQL + Redis（Lua）+ 异步下单队列 + 原�
 ## 2. 功能与技术栈
 
 - **后端**：JDK 21、Spring Boot 3.5.13、MyBatis-Plus 3.5.9、MySQL 8.2、Redis 5.0.14（Lettuce）、Maven Wrapper（3.9.14）
-- **前端**：原生 HTML / CSS / JS（由 Spring Boot 直接托管，无构建步骤）
+- **前端**：原生 HTML / CSS / JS（由 Spring Boot 直接托管，无构建步骤）。视觉方向「LOT · 限时拍卖」白底版：白底 + 墨字 + 竞价红 + 落槌金，不使用深色底块；商品为拍品卡（LOT 编号 + 状态章 + 浅色图版）、倒计时牌、刻度库存条，订单为成交凭单，秒杀成功盖「成交」印章；数字使用自托管的 Bebas Neue（SIL OFL，见 `static/fonts/OFL.txt`）
 - **压测**：Node.js 零依赖脚本（原生 `fetch`）
 - **测试**：JUnit 5 + Spring Boot Test（6 个集成测试，含 200 线程并发防超卖、30 线程同用户防重复）
 

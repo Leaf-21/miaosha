@@ -8,8 +8,9 @@
 </head>
 <body>
 <div class="container">
-  <div class="page-title">管理后台</div>
-  <div class="page-sub">新增商品 / 创建秒杀活动 / 重置活动库存（重置会清空该商品历史订单，用于压测与演示）</div>
+  <div class="detail-top">
+    <h1 class="detail-name" style="font-size:26px">管理后台</h1>
+  </div>
   <div id="adminRoot"></div>
 </div>
 
@@ -36,29 +37,25 @@
 
   function init() {
     if (!isAdmin) {
-      el('adminRoot').innerHTML = `
-        <div class="card empty">
-          <div class="icon">🔒</div>
-          仅管理员可访问，请使用管理员账号 <code>admin / admin123</code> 登录
-          <br><br><a class="btn btn-primary" href="/login.html?redirect=%2Fadmin.html">去登录</a>
-        </div>`;
+      el('adminRoot').innerHTML = `<div class="panel">${emptyHtml('lock', '仅管理员可访问',
+        '请使用管理员账号 admin / admin123 登录后重试',
+        '<a class="btn btn-primary" href="/login.html?redirect=%2Fadmin.html">去登录</a>')}</div>`;
       return;
     }
     const now = new Date();
     const end = new Date(now.getTime() + 24 * 3600 * 1000);
-    const hourLater = new Date(now.getTime() + 3600 * 1000);
     el('adminRoot').innerHTML = `
       <div class="admin-grid">
-        <div class="card panel">
-          <h3>➕ 新增商品</h3>
+        <div class="panel">
+          <h3>新增商品</h3>
           <form onsubmit="createGoods(event)">
-            <div class="form-group"><label>商品名称</label><input id="gName" required maxlength="128" placeholder="例如：XX 旗舰手机"></div>
-            <div class="form-group"><label>商品标题</label><input id="gTitle" maxlength="255" placeholder="一句话卖点"></div>
+            <div class="form-group"><label for="gName">商品名称</label><input id="gName" required maxlength="128" placeholder="例如：XX 旗舰手机"></div>
+            <div class="form-group"><label for="gTitle">商品标题</label><input id="gTitle" maxlength="255" placeholder="一句话卖点"></div>
             <div class="form-row">
-              <div class="form-group"><label>原价（元）</label><input id="gPrice" type="number" step="0.01" min="0.01" required placeholder="1999"></div>
-              <div class="form-group"><label>总库存</label><input id="gStock" type="number" min="1" required placeholder="100"></div>
+              <div class="form-group"><label for="gPrice">原价（元）</label><input id="gPrice" type="number" step="0.01" min="0.01" required placeholder="1999"></div>
+              <div class="form-group"><label for="gStock">总库存</label><input id="gStock" type="number" min="1" required placeholder="100"></div>
             </div>
-            <div class="form-group"><label>商品图片</label>
+            <div class="form-group"><label for="gImg">商品图片</label>
               <select id="gImg">
                 <option value="/img/goods-1.svg">默认图片 1（手机）</option>
                 <option value="/img/goods-2.svg">默认图片 2（相机）</option>
@@ -68,42 +65,40 @@
                 <option value="/img/goods-6.svg">默认图片 6（手表）</option>
               </select>
             </div>
-            <div class="form-group"><label>商品详情</label><textarea id="gDetail" placeholder="商品描述"></textarea></div>
+            <div class="form-group"><label for="gDetail">商品详情</label><textarea id="gDetail" placeholder="商品描述"></textarea></div>
             <button class="btn btn-primary btn-block" type="submit" id="createGoodsBtn">保存商品</button>
           </form>
         </div>
 
-        <div class="card panel">
-          <h3>➕ 新增秒杀活动</h3>
+        <div class="panel">
+          <h3>新增秒杀活动</h3>
           <form onsubmit="createMiaosha(event)">
-            <div class="form-group"><label>选择商品</label><select id="msGoodsId" required></select></div>
+            <div class="form-group"><label for="msGoodsId">选择商品</label><select id="msGoodsId" required></select></div>
             <div class="form-row">
-              <div class="form-group"><label>秒杀价（元）</label><input id="msPrice" type="number" step="0.01" min="0.01" required placeholder="999"></div>
-              <div class="form-group"><label>秒杀库存</label><input id="msStock" type="number" min="1" required placeholder="50"></div>
+              <div class="form-group"><label for="msPrice">秒杀价（元）</label><input id="msPrice" type="number" step="0.01" min="0.01" required placeholder="999"></div>
+              <div class="form-group"><label for="msStock">秒杀库存</label><input id="msStock" type="number" min="1" required placeholder="50"></div>
             </div>
             <div class="form-row">
-              <div class="form-group"><label>开始时间</label><input id="msStart" type="datetime-local" value="${toInputDate(now)}" required></div>
-              <div class="form-group"><label>结束时间</label><input id="msEnd" type="datetime-local" value="${toInputDate(end)}" required></div>
+              <div class="form-group"><label for="msStart">开始时间</label><input id="msStart" type="datetime-local" value="${toInputDate(now)}" required></div>
+              <div class="form-group"><label for="msEnd">结束时间</label><input id="msEnd" type="datetime-local" value="${toInputDate(end)}" required></div>
             </div>
-            <div style="color:var(--text-light);font-size:12px;margin-bottom:12px">一个商品同一时间只能有一个秒杀活动；创建后自动预热 Redis 库存。</div>
+            <p class="note">一个商品同一时间只能有一个秒杀活动；创建后自动预热 Redis 库存。</p>
             <button class="btn btn-primary btn-block" type="submit" id="createMiaoshaBtn">创建并预热</button>
           </form>
         </div>
       </div>
 
-      <div class="card panel" style="margin-top:20px">
-        <h3>📋 秒杀活动列表</h3>
+      <div class="panel" style="margin-top:20px">
+        <h3>秒杀活动列表</h3>
         <div class="table-wrap">
           <table class="tbl">
             <thead>
-              <tr><th>ID</th><th>商品</th><th>秒杀价</th><th>剩余 / 总库存</th><th>状态</th><th>活动时间</th><th>重置库存</th></tr>
+              <tr><th>编号</th><th>商品</th><th>秒杀价</th><th>剩余 / 总库存</th><th>状态</th><th>活动时间</th><th>重置库存</th></tr>
             </thead>
             <tbody id="activityBody"><tr><td colspan="7">加载中...</td></tr></tbody>
           </table>
         </div>
-        <div style="color:var(--text-light);font-size:12px;margin-top:10px">
-          提示：重置库存会清空该商品的订单记录、已购标记与秒杀结果缓存，并把 Redis 库存重置为指定值。压测前可先将库存重置为 100。
-        </div>
+        <p class="panel-foot-note">重置库存会清空该商品的历史订单、已购标记与秒杀结果缓存，并把 Redis 库存重置为指定值；压测前可先重置为 100。</p>
       </div>`;
     loadGoods();
     loadActivities();
@@ -131,14 +126,16 @@
     tbody.innerHTML = activities.map(a => {
       const st = statusInfo(a.status);
       const soldOut = a.status === 1 && a.stockCount <= 0;
+      const stampCls = soldOut ? 'stamp-soldout' : st.stamp;
+      const stampText = soldOut ? '已售罄' : st.text;
       return `
       <tr>
-        <td>${a.id}</td>
-        <td class="wrap">${escapeHtml(a.goodsName)} <span style="color:var(--text-light)">#${a.goodsId}</span></td>
+        <td><span class="lot-no"><small>LOT</small>${String(a.id).padStart(2, '0')}</span></td>
+        <td class="wrap">${escapeHtml(a.goodsName)} <span style="color:var(--text-3)">#${a.goodsId}</span></td>
         <td>${formatPrice(a.miaoshaPrice)}</td>
         <td>${Math.max(0, a.stockCount)} / ${a.totalStock}</td>
-        <td><span class="badge ${soldOut ? 'badge-soldout' : st.badge}" style="position:static;display:inline-block">${soldOut ? '已售罄' : st.text}</span></td>
-        <td class="wrap" style="font-size:12px;color:var(--text-secondary)">${escapeHtml(a.startDate)}<br>~ ${escapeHtml(a.endDate)}</td>
+        <td><span class="stamp ${stampCls}">${stampText}</span></td>
+        <td class="wrap" style="font-size:12px;color:var(--text-2)">${escapeHtml(a.startDate)}<br>~ ${escapeHtml(a.endDate)}</td>
         <td>
           <input class="inline-input" id="resetStock-${a.id}" type="number" min="1" placeholder="库存" value="100">
           <button class="btn btn-danger btn-sm" onclick="resetActivity(${a.id})">重置</button>

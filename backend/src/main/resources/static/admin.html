@@ -89,7 +89,10 @@
       </div>
 
       <div class="panel" style="margin-top:20px">
-        <h3>秒杀活动列表</h3>
+        <div class="section-head">
+          <h3>秒杀活动列表</h3>
+          <button class="btn btn-outline btn-sm" onclick="reconcileAll()">立即对账（Redis ↔ DB）</button>
+        </div>
         <div class="table-wrap">
           <table class="tbl">
             <thead>
@@ -98,7 +101,8 @@
             <tbody id="activityBody"><tr><td colspan="7">加载中...</td></tr></tbody>
           </table>
         </div>
-        <p class="panel-foot-note">重置库存会清空该商品的历史订单、已购标记与秒杀结果缓存，并把 Redis 库存重置为指定值；压测前可先重置为 100。</p>
+        <div class="reconcile-box" id="reconcileResult"></div>
+        <p class="panel-foot-note">重置库存会清空该商品的历史订单、库存流水、已购标记与秒杀结果缓存，并把双字段库存（with_hold_quantity / remain_quantity）与 Redis 库存重置为指定值；压测前可先重置为 100。</p>
       </div>`;
     loadGoods();
     loadActivities();
@@ -205,6 +209,34 @@
     } else {
       toast(res.message || '重置失败', 'error');
     }
+  }
+
+  async function reconcileAll() {
+    const box = el('reconcileResult');
+    box.classList.add('show');
+    box.innerHTML = '正在对账（Redis ↔ DB）...';
+    const res = await API.post('/api/admin/reconcile', {});
+    if (res.code !== 0) {
+      box.textContent = res.message || '对账失败';
+      toast(res.message || '对账失败', 'error');
+      return;
+    }
+    const rows = res.data || [];
+    if (!rows.length) {
+      box.textContent = '暂无秒杀活动';
+      return;
+    }
+    box.innerHTML = rows.map(r => {
+      const ok = r.finalConsistent === true;
+      const redisText = r.redisKeyExists ? r.redisAvailable : '缺失';
+      const repairText = r.repaired ? `（已修复为 ${r.repairedTo}，REPAIR 流水 ${escapeHtml(r.repairBizId || '')}）` : '';
+      return `<div class="rec-row">
+        <span class="stamp ${ok ? 'stamp-paid' : 'stamp-unpaid'}">${ok ? '一致' : '异常'}</span>
+        <span class="rec-text">${escapeHtml(r.goodsName || ('#' + r.goodsId))}：Redis=${redisText}，DB with_hold=${r.dbWithHold}，DB remain=${r.dbRemain}，diff=${r.diff === null ? '-' : r.diff}${repairText}</span>
+      </div>`;
+    }).join('');
+    const allOk = rows.every(r => r.finalConsistent === true);
+    toast(allOk ? '对账完成：全部一致' : '对账完成：存在异常，请查看报告', allOk ? 'success' : 'error');
   }
 
   init();

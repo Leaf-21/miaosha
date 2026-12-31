@@ -1,19 +1,27 @@
-# 集成测试配置：独立库 miaosha_test + Redis db 1（不会污染开发数据）
+# 集成测试配置：独立库 miaosha_test + Redis db 1 + 独立 Kafka topic / consumer group
 spring:
   datasource:
     url: jdbc:mysql://127.0.0.1:3307/miaosha_test?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true
   data:
     redis:
       database: 1
+  kafka:
+    consumer:
+      group-id: miaosha-order-consumer-test
 
 app:
   miaosha:
     # 验证码保持开启，测试通过读取 Redis 中的答案来模拟用户输入
     captcha-enabled: true
     rate-limit-enabled: false
-    consumer-threads: 4
+    consumer-threads: 3
+    # 测试使用独立 topic，避免与本地开发实例互相消费
+    order-topic: miaosha-order-test-topic
+    order-dlt-topic: miaosha-order-test-dlt-topic
+    reconcile-interval-ms: 3600000
   order:
     timeout-minutes: 30
+    timeout-scan-millis: 60000
   init:
     # 集成测试自行准备数据
     enabled: false

@@ -254,11 +254,42 @@ Base URL：`http://127.0.0.1:8088`
 { "stock": 100, "startDate": "2026-12-31 16:00:00", "endDate": "2027-01-01 16:00:00" }
 ```
 
-- 清空该商品所有 `order_info` 与 `miaosha_order` 记录；
-- `stock_count = total_stock = stock`（未传 stock 时沿用 `total_stock`）；
+- 清空该商品所有 `order_info`、`miaosha_order` 与 `stock_flow` 记录；
+- 双字段库存重置：`total_stock = with_hold_quantity = remain_quantity = stock`（未传 stock 时沿用 `total_stock`）；
 - 清空 Redis 已购集合、结果 key、path key，并把 Redis 库存重置为指定值，清理售罄标记与展示缓存。
 
-响应 `data`：重置后的活动详情（`stockCount` 为新库存，`status` 为实时状态）。
+响应 `data`：重置后的活动详情（`stockCount` 为实时库存，`status` 为实时状态）。
+
+### POST `/api/admin/reconcile` 库存对账（Redis ↔ DB）
+
+手动触发一次对账：校验 `Redis miaosha:stock:{goodsId} == DB with_hold_quantity`，以及双字段 / 订单不变量；发现不一致时**以 DB 为准 repair Redis**（库存 key + 已购集合 + 售罄标记）并写入 `REPAIR` 流水留痕。
+
+请求体可省略；可选字段：
+
+```json
+{ "goodsId": 1 }
+```
+
+响应 `data`（`ReconcileReportVO` 数组）：
+
+```json
+[
+  {
+    "activityId": 1, "goodsId": 1, "goodsName": "iPhone 17 Pro 256G",
+    "totalStock": 100, "dbWithHold": 0, "dbRemain": 100,
+    "redisAvailable": 0, "redisKeyExists": true, "diff": 0,
+    "consistent": true, "stockInvariant": true, "holdInvariant": true, "payInvariant": true,
+    "repaired": false, "repairedTo": null, "repairBizId": null,
+    "finalConsistent": true, "message": "一致"
+  }
+]
+```
+
+字段说明：
+- `diff = redisAvailable - dbWithHold`（`redisKeyExists=false` 时为 `null`）
+- `consistent`：对账前是否一致；`repaired / repairedTo / repairBizId`：本次是否执行 repair、写入 Redis 的目标值、REPAIR 流水幂等键
+- `finalConsistent`：对账后最终是否一致（repair 后 Redis 已对齐 DB 且不变量成立）
+- 定时任务 `ReconcileTask` 每 `app.miaosha.reconcile-interval-ms`（默认 5 分钟）自动执行同样的对账 + repair
 
 ---
 

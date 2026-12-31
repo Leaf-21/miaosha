@@ -234,11 +234,29 @@ async function main() {
   console.log(` 活动剩余库存(实时)    : ${stockAfter}（期望 = 0）`);
   console.log(` 有效吞吐(成功单/秒)   : ${successQps.toFixed(1)} orders/s`);
 
+  // 6) 显式触发一次 Redis ↔ DB 库存对账，校验最终一致（不一致时后端会以 DB 为准 repair 并写 REPAIR 流水）
+  const rec = await http('POST', '/api/admin/reconcile', { goodsId: GOODS_ID }, admin.data.token);
+  let reconcileOk = false;
+  let reconcileText;
+  if (rec.code === 0 && Array.isArray(rec.data) && rec.data[0]) {
+    const rp = rec.data[0];
+    reconcileOk = rp.finalConsistent === true;
+    reconcileText = `Redis=${rp.redisKeyExists ? rp.redisAvailable : '缺失'}，DB with_hold=${rp.dbWithHold}，` +
+      `DB remain=${rp.dbRemain}，diff=${rp.diff === null ? '-' : rp.diff}` +
+      (rp.repaired ? `，已修复为 ${rp.repairedTo}（REPAIR 流水 ${rp.repairBizId}）` : '，无需修复');
+  } else {
+    reconcileText = `对账接口失败：${rec.message || rec.code}`;
+  }
+  console.log('------------------------------------------------------------');
+  console.log(`[6/6] 对账（POST /api/admin/reconcile）`);
+  console.log(` ${reconcileText}`);
+
   const checks = [
     ['不超卖（成功订单数 == 初始库存）', successOrders.length === STOCK],
     ['无重复订单（订单号唯一）', uniqueOrders === STOCK],
     ['库存清零（剩余库存 == 0）', stockAfter === 0],
     ['所有排队请求均已落库（无挂起）', pending === 0 && failed === 0],
+    ['对账最终一致（Redis == DB with_hold_quantity）', reconcileOk],
   ];
   let pass = true;
   for (const [name, ok] of checks) {

@@ -110,7 +110,75 @@ if [ -f "$ROOT/sql/schema.sql" ]; then
   "$MYSQL" -h127.0.0.1 -P"$MYSQL_PORT" -uroot --default-character-set=utf8mb4 miaosha_test < "$ROOT/sql/schema.sql"
 fi
 
+# ---------- 3. Kafka（KRaft 单节点，下单消息队列） ----------
+KAFKA_VERSION="${KAFKA_VERSION:-3.8.1}"
+KAFKA_SCALA="${KAFKA_SCALA:-2.13}"
+KAFKA_DIR="$LOCAL/kafka"
+KAFKA_DATA="$LOCAL/kafka-data"
+KAFKA_PORT="${KAFKA_PORT:-9092}"
+KAFKA_URLS=(
+  "https://mirrors.huaweicloud.com/apache/kafka/${KAFKA_VERSION}/kafka_${KAFKA_SCALA}-${KAFKA_VERSION}.tgz"
+  "https://archive.apache.org/dist/kafka/${KAFKA_VERSION}/kafka_${KAFKA_SCALA}-${KAFKA_VERSION}.tgz"
+)
+if [ ! -d "$KAFKA_DIR/libs" ]; then
+  echo "[infra] 下载 Kafka ${KAFKA_VERSION} ..."
+  ok=0
+  for url in "${KAFKA_URLS[@]}"; do
+    if curl -fL --retry 2 -m 600 -o "$LOCAL/kafka.tgz" "$url"; then ok=1; break; fi
+  done
+  if [ "$ok" != "1" ]; then echo "[infra] Kafka 下载失败" >&2; exit 1; fi
+  rm -rf "$KAFKA_DIR" && mkdir -p "$KAFKA_DIR"
+  tar -xzf "$LOCAL/kafka.tgz" -C "$KAFKA_DIR" --strip-components=1
+  rm -f "$LOCAL/kafka.tgz"
+fi
+mkdir -p "$KAFKA_DATA" "$LOGS/kafka"
+cat > "$KAFKA_DIR/kraft-server.properties" <<EOF
+process.roles=broker,controller
+node.id=1
+controller.quorum.voters=1@127.0.0.1:9093
+listeners=PLAINTEXT://127.0.0.1:${KAFKA_PORT},CONTROLLER://127.0.0.1:9093
+advertised.listeners=PLAINTEXT://127.0.0.1:${KAFKA_PORT}
+inter.broker.listener.name=PLAINTEXT
+controller.listener.names=CONTROLLER
+listener.security.protocol.map=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+log.dirs=$(win "$KAFKA_DATA")
+num.partitions=3
+offsets.topic.replication.factor=1
+transaction.state.log.replication.factor=1
+transaction.state.log.min.isr=1
+group.initial.rebalance.delay.ms=0
+auto.create.topics.enable=false
+delete.topic.enable=true
+log.retention.hours=72
+EOF
+# 直接用 java + 通配 classpath 启动 Kafka（官方 bin/windows/*.bat 在本机因 classpath 过长会报错）
+cat > "$KAFKA_DIR/start-kafka.cmd" <<'EOF'
+@echo off
+set "KDIR=%~dp0"
+java -Xmx512m -Xms512m -Dkafka.logs.dir=%KDIR%..\logs\kafka -Dlog4j.configuration=file:%KDIR%config\log4j.properties -cp "%KDIR%libs\*" kafka.Kafka "%KDIR%kraft-server.properties"
+EOF
+if [ ! -f "$KAFKA_DATA/meta.properties" ]; then
+  echo "[infra] 初始化 Kafka KRaft 存储 ..."
+  KUUID=$(java -cp "$(win "$KAFKA_DIR")/libs/*" kafka.tools.StorageTool random-uuid 2>/dev/null | tail -1)
+  java -cp "$(win "$KAFKA_DIR")/libs/*" kafka.tools.StorageTool format -t "$KUUID" -c "$(win "$KAFKA_DIR/kraft-server.properties")" > "$LOGS/kafka-format.log" 2>&1 || {
+    echo "[infra] Kafka 存储格式化失败，见 $LOGS/kafka-format.log" >&2; exit 1;
+  }
+fi
+if netstat -ano 2>/dev/null | grep -qE ":${KAFKA_PORT}[[:space:]].*LISTENING"; then
+  echo "[infra] Kafka 已在运行 127.0.0.1:${KAFKA_PORT}"
+else
+  echo "[infra] 启动 Kafka 127.0.0.1:${KAFKA_PORT} ..."
+  powershell.exe -NoProfile -Command "Start-Process -WindowStyle Hidden -FilePath 'cmd.exe' -ArgumentList '/c','$(win "$KAFKA_DIR/start-kafka.cmd")' -RedirectStandardOutput '$(win "$LOGS/kafka.out.log")' -RedirectStandardError '$(win "$LOGS/kafka.err.log")'" > "$LOGS/launcher-kafka.log" 2>&1 < /dev/null
+  ok=0
+  for _ in $(seq 1 60); do
+    if netstat -ano 2>/dev/null | grep -qE ":${KAFKA_PORT}[[:space:]].*LISTENING"; then ok=1; break; fi
+    sleep 0.5
+  done
+  if [ "$ok" != "1" ]; then echo "[infra] Kafka 启动失败，见 $LOGS/kafka.out.log" >&2; exit 1; fi
+fi
+
 echo ""
 echo "[infra] 基础设施就绪："
 echo "  MySQL : 127.0.0.1:${MYSQL_PORT}  user=root  password=(空)  db=miaosha / miaosha_test"
 echo "  Redis : 127.0.0.1:${REDIS_PORT}"
+echo "  Kafka : 127.0.0.1:${KAFKA_PORT}  (KRaft 单节点，topic 由应用启动时自动创建)"

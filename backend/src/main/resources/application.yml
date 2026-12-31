@@ -24,6 +24,28 @@ spring:
           max-active: 64
           max-idle: 16
           min-idle: 4
+  # Kafka（KRaft 单节点，127.0.0.1:9092）：下单消息队列
+  kafka:
+    bootstrap-servers: 127.0.0.1:9092
+    producer:
+      acks: all                 # 所有同步副本确认后才算发送成功
+      retries: 3
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        enable.idempotence: true     # 生产者幂等，避免重试导致消息重复
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 10000
+    consumer:
+      group-id: miaosha-order-consumer
+      auto-offset-reset: earliest
+      enable-auto-commit: false       # 由容器在消息处理成功后提交位点
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      max-poll-records: 50
+    listener:
+      ack-mode: record                # 单条消息处理成功即提交位点；失败交给 ErrorHandler 重试
   jackson:
     time-zone: Asia/Shanghai
     default-property-inclusion: non_null
@@ -42,18 +64,26 @@ app:
     captcha-enabled: ${CAPTCHA_ENABLED:true}
     # 接口限流开关
     rate-limit-enabled: ${RATE_LIMIT_ENABLED:true}
-    # 异步下单队列（Redis List）
-    queue-key: miaosha:queue
-    consumer-threads: 4
+    # Kafka 下单队列主题与死信主题（由 KafkaAdmin 自动创建）
+    order-topic: miaosha-order-topic
+    order-dlt-topic: miaosha-order-dlt-topic
+    # 消费者并发数（不大于分区数 3）
+    consumer-threads: 3
     captcha-ttl-seconds: 120
     path-ttl-seconds: 60
     result-ttl-seconds: 600
+    # 定时对账间隔（毫秒，默认 5 分钟）：Redis 库存 ↔ DB with_hold_quantity 校验并修复
+    reconcile-interval-ms: 300000
   order:
     # 订单超时未支付自动取消（分钟）
     timeout-minutes: ${ORDER_TIMEOUT_MINUTES:30}
+    timeout-scan-millis: 60000
   cache:
     # 商品/秒杀列表缓存时间（秒）
     ttl-seconds: 60
+  init:
+    # 空库时是否自动灌入演示数据
+    enabled: true
 
 logging:
   level:

@@ -13,11 +13,15 @@ import com.miaosha.entity.Goods;
 import com.miaosha.entity.MiaoshaGoods;
 import com.miaosha.entity.MiaoshaOrder;
 import com.miaosha.entity.OrderInfo;
+import com.miaosha.entity.StockFlow;
 import com.miaosha.mapper.GoodsMapper;
 import com.miaosha.mapper.MiaoshaGoodsMapper;
 import com.miaosha.mapper.MiaoshaOrderMapper;
 import com.miaosha.mapper.OrderInfoMapper;
+import com.miaosha.mapper.StockFlowMapper;
 import com.miaosha.mq.MiaoshaMessage;
+import com.miaosha.mq.MiaoshaOrderProducer;
+import com.miaosha.mq.OrderProcessResult;
 import com.miaosha.mq.ProcessOutcome;
 import com.miaosha.util.CaptchaUtil;
 import com.miaosha.util.RedisKeys;
@@ -44,8 +48,9 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
- * 秒杀核心服务：
- * 展示缓存 / 验证码 / 隐藏路径 / Redis+Lua 原子预减库存 / 内存售罄标记 / 异步下单入队 / 结果查询 / 缓存与库存预热
+ * 秒杀核心服务（四段式库存闸门）：
+ * 1) 本地内存售罄标记（不访问 Redis）→ 2) Redis Lua 原子预扣（防重 + 扣减 + 记录用户）
+ * → 3) Kafka 异步削峰（预扣成功即返回“已受理”）→ 4) 消费者 DB 条件扣减（with_hold_quantity > 0）+ 流水幂等
  */
 @Slf4j
 @Service
@@ -58,12 +63,14 @@ public class MiaoshaService {
     private final GoodsMapper goodsMapper;
     private final MiaoshaOrderMapper miaoshaOrderMapper;
     private final OrderInfoMapper orderInfoMapper;
+    private final StockFlowMapper stockFlowMapper;
     private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper;
     private final RedisHelper redisHelper;
     private final LuaScripts luaScripts;
     private final AppProperties appProperties;
     private final LocalSoldOutCache soldOutCache;
+    private final MiaoshaOrderProducer orderProducer;
 
     // ==================== 展示（缓存 + 实时字段） ====================
 
@@ -164,7 +171,7 @@ public class MiaoshaService {
         return path;
     }
 
-    // ==================== 秒杀下单（预减库存 + 异步队列） ====================
+    // ==================== 秒杀下单（四段式库存闸门） ====================
 
     public void doMiaosha(Long userId, String path, Long goodsId) {
         // 1) 校验隐藏秒杀地址（必须由 /path 接口针对当前用户+商品签发）
@@ -184,17 +191,17 @@ public class MiaoshaService {
         if (now > activity.getEndTime()) {
             throw new BusinessException(ResultCode.MIAOSHA_END);
         }
-        String stockKey = RedisKeys.stock(goodsId);
-        String boughtKey = RedisKeys.bought(goodsId);
-        // 3) 本地内存标记：售罄后直接短路（若 Redis 库存 key 丢失，则继续走后面预热恢复逻辑）
-        if (soldOutCache.isSoldOut(goodsId) && Boolean.TRUE.equals(redisTemplate.hasKey(stockKey))) {
+        // 3) 第一层闸门：本地内存售罄标记，命中直接失败，不访问 Redis
+        if (soldOutCache.isSoldOut(goodsId)) {
             throw new BusinessException(ResultCode.MIAOSHA_OVER);
         }
-        // 4) Redis Lua 原子预减库存：已购校验 + 库存判断 + 扣减 + 标记已购，防止超卖与一人多单
+        // 4) 第二层闸门：Redis Lua 原子预扣（已购校验 + 库存判断 + 扣减 + 记录用户，单脚本原子执行）
+        String stockKey = RedisKeys.stock(goodsId);
+        String boughtKey = RedisKeys.bought(goodsId);
         Long result = redisTemplate.execute(luaScripts.getStockDeduct(), List.of(stockKey, boughtKey),
                 String.valueOf(userId));
         if (result != null && result == -1L) {
-            // 库存未预热（如 Redis 重启）：从 DB 回填后重试一次
+            // 库存未预热（如 Redis 重启后 key 丢失）：从 DB with_hold_quantity 回填并重建已购集合后重试一次
             if (!preheatStockFromDb(goodsId)) {
                 throw new BusinessException(ResultCode.MIAOSHA_NOT_EXIST);
             }
@@ -216,19 +223,24 @@ public class MiaoshaService {
         }
         soldOutCache.clear(goodsId);
 
-        // 5) 先写“排队中”结果，再投递异步下单消息（避免消费者先写成功结果又被覆盖回排队中）
+        // 5) 第三层闸门：先写“排队中”结果，再投递 Kafka 消息；只要消息被 Kafka 确认即返回“已受理”
+        //    （先写结果可避免消费者先写成功结果又被覆盖回排队中）
         String resultKey = RedisKeys.result(userId, goodsId);
+        String holdBizId = "H" + UUID.randomUUID().toString().replace("-", "");
         try {
             redisTemplate.opsForValue().set(resultKey, objectMapper.writeValueAsString(MiaoshaResultVO.queueing()),
                     Duration.ofSeconds(appProperties.getMiaosha().getResultTtlSeconds()));
-            MiaoshaMessage message = new MiaoshaMessage(userId, goodsId, activity.getId());
-            redisTemplate.opsForList().leftPush(appProperties.getMiaosha().getQueueKey(),
-                    objectMapper.writeValueAsString(message));
+            orderProducer.sendOrderMessage(new MiaoshaMessage(userId, goodsId, activity.getId(), holdBizId));
         } catch (Exception e) {
-            log.error("投递秒杀消息失败 userId={} goodsId={}", userId, goodsId, e);
-            // 入队失败：回补 Redis 库存与已购标记，避免库存泄漏
-            redisTemplate.execute(luaScripts.getStockRestore(), List.of(stockKey, boughtKey), String.valueOf(userId), "1");
+            log.error("投递秒杀下单消息失败，回补 Redis 预扣 userId={} goodsId={}", userId, goodsId, e);
+            // 消息没有进入 Kafka：预扣可以安全回滚（回补库存 + 移除已购标记），避免库存泄漏
+            redisTemplate.execute(luaScripts.getStockRestore(), List.of(stockKey, boughtKey),
+                    String.valueOf(userId), "1");
+            soldOutCache.clear(goodsId);
             redisTemplate.delete(resultKey);
+            if (e instanceof BusinessException be) {
+                throw be;
+            }
             throw new BusinessException(ResultCode.SERVER_ERROR);
         }
     }
@@ -257,36 +269,52 @@ public class MiaoshaService {
     }
 
     /**
-     * 异步下单消费者调用：在事务中完成「DB 乐观扣库存 -> 创建订单 -> 创建秒杀订单 -> 写成功结果」
-     * 异常会回滚事务，由消费者负责回补 Redis 库存并写入失败结果。
+     * 异步下单（Kafka 消费者调用，事务内只做 DB 写）：
+     * 幂等检查 → DB 条件扣减 with_hold_quantity → 写 stock_flow 幂等流水 → 建订单 / 秒杀订单。
+     * 结果写回 Redis 由消费者在事务提交后完成；任何异常回滚事务并向上抛出，交给 Kafka 重试 / 死信。
      */
     @Transactional(rollbackFor = Exception.class)
-    public ProcessOutcome processOrder(MiaoshaMessage msg) {
+    public OrderProcessResult processOrder(MiaoshaMessage msg) {
         Long userId = msg.getUserId();
         Long goodsId = msg.getGoodsId();
-        // 幂等：已存在订单直接返回（不重复扣库存）
+        // 幂等：DB 已有订单（MQ 重复投递）→ 直接返回成功，不再扣库存、不再写流水
         MiaoshaOrder exist = miaoshaOrderMapper.selectOne(new LambdaQueryWrapper<MiaoshaOrder>()
                 .eq(MiaoshaOrder::getUserId, userId).eq(MiaoshaOrder::getGoodsId, goodsId));
         if (exist != null) {
-            setResultSuccess(userId, goodsId, exist.getOrderId());
-            return ProcessOutcome.DUPLICATE;
+            return OrderProcessResult.duplicate(exist.getOrderId());
         }
         Goods goods = goodsMapper.selectById(goodsId);
         MiaoshaGoods activity = findActivity(goodsId);
         if (goods == null || activity == null) {
-            setResultFail(userId, goodsId, "秒杀活动不存在");
-            return ProcessOutcome.SOLD_OUT;
+            return OrderProcessResult.soldOut();
         }
-        // 数据库乐观扣减库存：防超卖的最后一道防线
-        int updated = miaoshaGoodsMapper.reduceStock(goodsId);
+        int beforeHold = activity.getWithHoldQuantity() == null ? 0 : activity.getWithHoldQuantity();
+        int beforeRemain = activity.getRemainQuantity() == null ? 0 : activity.getRemainQuantity();
+
+        // 第四层闸门：DB 条件扣减（with_hold_quantity > 0），影响行数 0 视为未抢到（不是异常）
+        int updated = miaoshaGoodsMapper.reduceHold(goodsId);
         if (updated == 0) {
-            // DB 已售罄：把 Redis 库存归零、标记售罄，结果置为失败
-            redisTemplate.opsForValue().set(RedisKeys.stock(goodsId), "0");
-            redisTemplate.opsForSet().remove(RedisKeys.bought(goodsId), String.valueOf(userId));
-            soldOutCache.markSoldOut(goodsId);
-            setResultFail(userId, goodsId, "商品已售罄");
-            return ProcessOutcome.SOLD_OUT;
+            return OrderProcessResult.soldOut();
         }
+        // 库存流水 + 幂等键：uk_biz(HOLD, 预扣单号 holdBizId) 唯一索引，重复消息只生效一次
+        // 预扣单号在 doMiaosha 预扣成功时生成并随消息投递；消息重投保持不变，用户超时取消后重新抢购会生成新单号
+        String holdBizId = msg.getHoldBizId() != null ? msg.getHoldBizId()
+                : activity.getId() + ":" + goodsId + ":" + userId;
+        StockFlow flow = new StockFlow();
+        flow.setBizType(StockFlow.BIZ_HOLD);
+        flow.setBizId(holdBizId);
+        flow.setActivityId(activity.getId());
+        flow.setGoodsId(goodsId);
+        flow.setUserId(userId);
+        flow.setAction(StockFlow.ACTION_DEDUCT);
+        flow.setQuantity(1);
+        flow.setBeforeHold(beforeHold);
+        flow.setAfterHold(beforeHold - 1);
+        flow.setBeforeRemain(beforeRemain);
+        flow.setAfterRemain(beforeRemain);
+        flow.setRemark("秒杀预扣：with_hold_quantity -1（预扣单 " + holdBizId + "）");
+        stockFlowMapper.insert(flow);
+
         OrderInfo order = new OrderInfo();
         order.setUserId(userId);
         order.setGoodsId(goodsId);
@@ -303,23 +331,32 @@ public class MiaoshaService {
         miaoshaOrder.setOrderId(order.getId());
         miaoshaOrder.setGoodsId(goodsId);
         miaoshaOrder.setCreateDate(LocalDateTime.now());
-        miaoshaOrderMapper.insert(miaoshaOrder); // 唯一索引 (user_id, goods_id) 兜底防重复
+        miaoshaOrderMapper.insert(miaoshaOrder); // 唯一索引 (user_id, goods_id) 兜底防一人多单
 
-        setResultSuccess(userId, goodsId, order.getId());
-        return ProcessOutcome.SUCCESS;
+        return OrderProcessResult.success(order.getId());
     }
 
     /**
-     * 消费方捕获唯一索引冲突（重复下单）后调用：若 DB 已有订单则把结果修正为成功
+     * 幂等查询：该用户在该商品上是否已有订单（唯一索引冲突/重复投递时用于纠正结果）
      */
-    public void markDuplicateSuccess(Long userId, Long goodsId) {
+    public OrderProcessResult findExistingOrder(Long userId, Long goodsId) {
         MiaoshaOrder exist = miaoshaOrderMapper.selectOne(new LambdaQueryWrapper<MiaoshaOrder>()
                 .eq(MiaoshaOrder::getUserId, userId).eq(MiaoshaOrder::getGoodsId, goodsId));
         if (exist != null) {
-            setResultSuccess(userId, goodsId, exist.getOrderId());
-        } else {
-            setResultFail(userId, goodsId, "系统繁忙，请稍后重试");
+            return OrderProcessResult.duplicate(exist.getOrderId());
         }
+        return OrderProcessResult.soldOut();
+    }
+
+    /**
+     * DB 预扣余量已为 0（售罄）时的收尾：Redis 库存归零、释放该用户已购标记、本地标记售罄、写失败结果。
+     * 宁可少卖不可超卖：Redis 已扣的名额不退回，等待对账以 DB 为准修复。
+     */
+    public void handleSoldOut(Long userId, Long goodsId) {
+        redisTemplate.opsForValue().set(RedisKeys.stock(goodsId), "0");
+        redisTemplate.opsForSet().remove(RedisKeys.bought(goodsId), String.valueOf(userId));
+        soldOutCache.markSoldOut(goodsId);
+        setResultFail(userId, goodsId, "商品已售罄");
     }
 
     public void setResultSuccess(Long userId, Long goodsId, Long orderId) {
@@ -328,10 +365,6 @@ public class MiaoshaService {
 
     public void setResultFail(Long userId, Long goodsId, String reason) {
         writeResult(userId, goodsId, MiaoshaResultVO.fail(reason));
-    }
-
-    public void clearSoldOutMarker(Long goodsId) {
-        soldOutCache.clear(goodsId);
     }
 
     private void writeResult(Long userId, Long goodsId, MiaoshaResultVO vo) {
@@ -347,16 +380,16 @@ public class MiaoshaService {
 
     /**
      * 启动预热：
-     * 1) Redis 库存 SETNX（不覆盖运行中的库存，应用重启安全）
+     * 1) Redis 库存 SETNX = DB with_hold_quantity（不覆盖运行中的库存，应用重启安全）
      * 2) 秒杀列表、详情缓存预热
-     * 3) 按 DB + Redis 库存重建本地售罄标记
+     * 3) 按 DB 订单重建已购集合；按 DB + Redis 库存重建本地售罄标记
      */
     public void warmUp() {
         soldOutCache.clearAll();
         List<MiaoshaGoods> activities = miaoshaGoodsMapper.selectList(
                 new LambdaQueryWrapper<MiaoshaGoods>().orderByAsc(MiaoshaGoods::getId));
         for (MiaoshaGoods mg : activities) {
-            int dbStock = mg.getStockCount() == null ? 0 : mg.getStockCount();
+            int dbStock = mg.getWithHoldQuantity() == null ? 0 : mg.getWithHoldQuantity();
             redisTemplate.opsForValue().setIfAbsent(RedisKeys.stock(mg.getGoodsId()), String.valueOf(Math.max(0, dbStock)));
             // 按 DB 订单重建已购集合（幂等）：兼容 Redis 重启后已购标记丢失，防止同一用户重复下单
             List<MiaoshaOrder> orders = miaoshaOrderMapper.selectList(new LambdaQueryWrapper<MiaoshaOrder>()
@@ -374,24 +407,24 @@ public class MiaoshaService {
             redisHelper.setJson(RedisKeys.cacheDetail(vo.getGoodsId()), vo, ttl);
         }
         for (MiaoshaGoods mg : activities) {
-            int dbStock = mg.getStockCount() == null ? 0 : mg.getStockCount();
+            int dbStock = mg.getWithHoldQuantity() == null ? 0 : mg.getWithHoldQuantity();
             int redisStock = parseStock(redisTemplate.opsForValue().get(RedisKeys.stock(mg.getGoodsId())));
             if (dbStock <= 0 || redisStock <= 0) {
                 soldOutCache.markSoldOut(mg.getGoodsId());
             }
         }
-        log.info("预热完成：{} 个秒杀活动，库存与缓存已加载", activities.size());
+        log.info("预热完成：{} 个秒杀活动，Redis 库存按 DB with_hold_quantity 加载，缓存已预热", activities.size());
     }
 
     /**
-     * Redis 库存 key 丢失时从 DB 回填库存，并按 DB 订单重建已购集合
+     * Redis 库存 key 丢失时从 DB 回填库存（with_hold_quantity），并按 DB 订单重建已购集合
      */
     private boolean preheatStockFromDb(Long goodsId) {
         MiaoshaGoods activity = findActivity(goodsId);
         if (activity == null) {
             return false;
         }
-        int stock = activity.getStockCount() == null ? 0 : activity.getStockCount();
+        int stock = activity.getWithHoldQuantity() == null ? 0 : activity.getWithHoldQuantity();
         redisTemplate.opsForValue().set(RedisKeys.stock(goodsId), String.valueOf(Math.max(0, stock)));
         List<MiaoshaOrder> orders = miaoshaOrderMapper.selectList(
                 new LambdaQueryWrapper<MiaoshaOrder>().eq(MiaoshaOrder::getGoodsId, goodsId));
@@ -405,7 +438,7 @@ public class MiaoshaService {
         } else {
             soldOutCache.clear(goodsId);
         }
-        log.info("已从 DB 回填 Redis 库存 goodsId={} stock={} bought={}", goodsId, stock, orders.size());
+        log.info("已从 DB 回填 Redis 库存 goodsId={} with_hold_quantity={} bought={}", goodsId, stock, orders.size());
         return true;
     }
 
@@ -478,7 +511,8 @@ public class MiaoshaService {
         vo.setId(mg.getId());
         vo.setGoodsId(mg.getGoodsId());
         vo.setMiaoshaPrice(mg.getMiaoshaPrice());
-        vo.setStockCount(mg.getStockCount());
+        // 展示口径：剩余库存默认取预扣余量（运行中会被 Redis 实时库存覆盖）
+        vo.setStockCount(mg.getWithHoldQuantity());
         vo.setTotalStock(mg.getTotalStock());
         vo.setStartDate(formatDateTime(mg.getStartDate()));
         vo.setEndDate(formatDateTime(mg.getEndDate()));
@@ -495,7 +529,7 @@ public class MiaoshaService {
     }
 
     /**
-     * 每次请求实时计算活动状态与倒计时；进行中的活动用 Redis 预减库存作为实时剩余库存展示
+     * 每次请求实时计算活动状态与倒计时；进行中的活动用 Redis 预扣库存作为实时剩余库存展示
      */
     private void refreshLiveFields(MiaoshaGoodsVO vo, long now) {
         int status;

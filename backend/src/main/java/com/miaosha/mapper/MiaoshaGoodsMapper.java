@@ -10,14 +10,28 @@ import org.apache.ibatis.annotations.Update;
 public interface MiaoshaGoodsMapper extends BaseMapper<MiaoshaGoods> {
 
     /**
-     * 数据库乐观扣减库存：只有 stock_count > 0 才会成功，是防超卖的最后一道防线
+     * 预扣库存条件扣减（第四层闸门）：仅剩 with_hold_quantity > 0 时才会成功，影响行数 0 视为未抢到（非异常）。
      */
-    @Update("UPDATE miaosha_goods SET stock_count = stock_count - 1 WHERE goods_id = #{goodsId} AND stock_count > 0")
-    int reduceStock(@Param("goodsId") Long goodsId);
+    @Update("UPDATE miaosha_goods SET with_hold_quantity = with_hold_quantity - 1 "
+            + "WHERE goods_id = #{goodsId} AND with_hold_quantity > 0")
+    int reduceHold(@Param("goodsId") Long goodsId);
 
     /**
-     * 回补库存（订单超时取消）
+     * 释放预扣（订单超时取消）：with_hold_quantity + 1，对应 Redis 库存回补。
      */
-    @Update("UPDATE miaosha_goods SET stock_count = stock_count + 1 WHERE goods_id = #{goodsId}")
-    int restoreStock(@Param("goodsId") Long goodsId);
+    @Update("UPDATE miaosha_goods SET with_hold_quantity = with_hold_quantity + 1 WHERE goods_id = #{goodsId}")
+    int releaseHold(@Param("goodsId") Long goodsId);
+
+    /**
+     * 支付成交：实际剩余库存 remain_quantity 条件扣减，仅 remain_quantity > 0 时成功。
+     */
+    @Update("UPDATE miaosha_goods SET remain_quantity = remain_quantity - 1 "
+            + "WHERE goods_id = #{goodsId} AND remain_quantity > 0")
+    int reduceRemain(@Param("goodsId") Long goodsId);
+
+    /**
+     * 已支付订单取消 / 退款时回写实际剩余库存（预留能力，当前订单状态机未包含退款）。
+     */
+    @Update("UPDATE miaosha_goods SET remain_quantity = remain_quantity + 1 WHERE goods_id = #{goodsId}")
+    int restoreRemain(@Param("goodsId") Long goodsId);
 }

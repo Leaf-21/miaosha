@@ -122,8 +122,9 @@ public class DataInitializer implements ApplicationRunner {
         MiaoshaGoods activity = new MiaoshaGoods();
         activity.setGoodsId(goodsId);
         activity.setMiaoshaPrice(miaoshaPrice);
-        activity.setStockCount(stock);
         activity.setTotalStock(stock);
+        activity.setWithHoldQuantity(stock);
+        activity.setRemainQuantity(stock);
         activity.setStartDate(start);
         activity.setEndDate(end);
         activity.setCreateTime(LocalDateTime.now());

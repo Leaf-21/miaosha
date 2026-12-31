@@ -33,7 +33,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 接口限流测试：开启 @AccessLimit 后，公开的验证码接口（IP 维度：20 次 / 5 秒）超出后返回 1109
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = {"app.miaosha.rate-limit-enabled=true", "app.init.enabled=false"})
+        properties = {
+                "app.miaosha.rate-limit-enabled=true",
+                "app.init.enabled=false",
+                "spring.kafka.consumer.group-id=miaosha-order-consumer-test-al",
+                "app.miaosha.order-topic=miaosha-order-test-al-topic",
+                "app.miaosha.order-dlt-topic=miaosha-order-test-al-dlt-topic",
+                "app.miaosha.reconcile-interval-ms=3600000"
+        })
 @ActiveProfiles("test")
 class AccessLimitTest {
 
@@ -54,6 +61,7 @@ class AccessLimitTest {
 
     @BeforeEach
     void setUp() {
+        jdbcTemplate.update("DELETE FROM stock_flow");
         jdbcTemplate.update("DELETE FROM miaosha_order");
         jdbcTemplate.update("DELETE FROM order_info");
         jdbcTemplate.update("DELETE FROM miaosha_goods");
@@ -75,8 +83,9 @@ class AccessLimitTest {
         MiaoshaGoods activity = new MiaoshaGoods();
         activity.setGoodsId(goodsId);
         activity.setMiaoshaPrice(new BigDecimal("1.00"));
-        activity.setStockCount(10);
         activity.setTotalStock(10);
+        activity.setWithHoldQuantity(10);
+        activity.setRemainQuantity(10);
         activity.setStartDate(now.minusHours(1));
         activity.setEndDate(now.plusHours(1));
         activity.setCreateTime(now);

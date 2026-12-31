@@ -18,13 +18,17 @@ public class AppProperties {
         private boolean captchaEnabled = true;
         /** 是否启用接口限流 */
         private boolean rateLimitEnabled = true;
-        /** 异步下单队列 key（Redis List） */
-        private String queueKey = "miaosha:queue";
-        /** 消费者线程数 */
-        private int consumerThreads = 4;
+        /** Kafka 下单队列 topic */
+        private String orderTopic = "miaosha-order-topic";
+        /** Kafka 死信 topic（重试耗尽后转入） */
+        private String orderDltTopic = "miaosha-order-dlt-topic";
+        /** 消费者并发线程数（不大于 topic 分区数） */
+        private int consumerThreads = 3;
         private int captchaTtlSeconds = 120;
         private int pathTtlSeconds = 60;
         private int resultTtlSeconds = 600;
+        /** 定时对账间隔（毫秒） */
+        private long reconcileIntervalMs = 300000;
     }
 
     @Data

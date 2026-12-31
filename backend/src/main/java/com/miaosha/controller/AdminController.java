@@ -4,11 +4,14 @@ import com.miaosha.common.Result;
 import com.miaosha.dto.AdminGoodsDTO;
 import com.miaosha.dto.AdminMiaoshaDTO;
 import com.miaosha.dto.AdminMiaoshaUpdateDTO;
+import com.miaosha.dto.ReconcileDTO;
 import com.miaosha.dto.ResetMiaoshaDTO;
 import com.miaosha.entity.Goods;
 import com.miaosha.service.AdminService;
 import com.miaosha.service.MiaoshaService;
+import com.miaosha.service.ReconcileService;
 import com.miaosha.vo.MiaoshaGoodsVO;
+import com.miaosha.vo.ReconcileReportVO;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -31,6 +34,7 @@ public class AdminController {
 
     private final AdminService adminService;
     private final MiaoshaService miaoshaService;
+    private final ReconcileService reconcileService;
 
     @PostMapping("/goods")
     public Result<Goods> createGoods(@Valid @RequestBody AdminGoodsDTO dto) {
@@ -59,5 +63,15 @@ public class AdminController {
     public Result<MiaoshaGoodsVO> resetMiaosha(@PathVariable Long id,
                                                @RequestBody(required = false) ResetMiaoshaDTO dto) {
         return Result.ok(adminService.resetMiaosha(id, dto));
+    }
+
+    /**
+     * 手动触发一次库存对账（Redis ↔ DB）：body 可传 {goodsId} 指定商品，省略则对账全部活动；
+     * 发现不一致时以 DB 为准 repair Redis 并写 REPAIR 流水，返回差异报告。
+     */
+    @PostMapping("/reconcile")
+    public Result<List<ReconcileReportVO>> reconcile(@RequestBody(required = false) ReconcileDTO dto) {
+        Long goodsId = dto == null ? null : dto.getGoodsId();
+        return Result.ok(reconcileService.reconcile(goodsId, true));
     }
 }

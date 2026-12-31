@@ -40,6 +40,11 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-data-redis</artifactId>
         </dependency>
+        <!-- Kafka：下单消息队列（异步削峰）。Kafka 负责消息持久化、重试与死信，Redis List 不再作队列 -->
+        <dependency>
+            <groupId>org.springframework.kafka</groupId>
+            <artifactId>spring-kafka</artifactId>
+        </dependency>
         <!-- Lettuce 连接池需要 -->
         <dependency>
             <groupId>org.apache.commons</groupId>

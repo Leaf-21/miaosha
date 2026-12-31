@@ -11,10 +11,12 @@ import com.miaosha.entity.Goods;
 import com.miaosha.entity.MiaoshaGoods;
 import com.miaosha.entity.MiaoshaOrder;
 import com.miaosha.entity.OrderInfo;
+import com.miaosha.entity.StockFlow;
 import com.miaosha.mapper.GoodsMapper;
 import com.miaosha.mapper.MiaoshaGoodsMapper;
 import com.miaosha.mapper.MiaoshaOrderMapper;
 import com.miaosha.mapper.OrderInfoMapper;
+import com.miaosha.mapper.StockFlowMapper;
 import com.miaosha.vo.MiaoshaGoodsVO;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -33,6 +35,7 @@ public class AdminService {
     private final MiaoshaGoodsMapper miaoshaGoodsMapper;
     private final OrderInfoMapper orderInfoMapper;
     private final MiaoshaOrderMapper miaoshaOrderMapper;
+    private final StockFlowMapper stockFlowMapper;
     private final GoodsService goodsService;
     private final MiaoshaService miaoshaService;
 
@@ -51,6 +54,9 @@ public class AdminService {
         return goods;
     }
 
+    /**
+     * 创建秒杀活动：写 DB（双字段库存均初始化为总库存）→ 预热 Redis 库存与缓存
+     */
     @Transactional(rollbackFor = Exception.class)
     public MiaoshaGoodsVO createMiaosha(AdminMiaoshaDTO dto) {
         Goods goods = goodsMapper.selectById(dto.getGoodsId());
@@ -68,8 +74,9 @@ public class AdminService {
         MiaoshaGoods activity = new MiaoshaGoods();
         activity.setGoodsId(dto.getGoodsId());
         activity.setMiaoshaPrice(dto.getMiaoshaPrice());
-        activity.setStockCount(dto.getStockCount());
         activity.setTotalStock(dto.getStockCount());
+        activity.setWithHoldQuantity(dto.getStockCount());
+        activity.setRemainQuantity(dto.getStockCount());
         activity.setStartDate(dto.getStartDate());
         activity.setEndDate(dto.getEndDate());
         activity.setCreateTime(LocalDateTime.now());
@@ -102,7 +109,7 @@ public class AdminService {
     }
 
     /**
-     * 重置活动（压测/演示用）：清空该商品的历史订单与 Redis 运行态，按指定库存重新预热
+     * 重置活动（压测/演示用）：清空该商品的历史订单与库存流水 → 重置双字段库存与总库存 → 预热 Redis
      */
     @Transactional(rollbackFor = Exception.class)
     public MiaoshaGoodsVO resetMiaosha(Long id, ResetMiaoshaDTO dto) {
@@ -113,7 +120,7 @@ public class AdminService {
         } else if (activity.getTotalStock() != null && activity.getTotalStock() > 0) {
             stock = activity.getTotalStock();
         } else {
-            stock = activity.getStockCount() == null ? 0 : activity.getStockCount();
+            stock = activity.getWithHoldQuantity() == null ? 0 : activity.getWithHoldQuantity();
         }
         if (stock < 1) {
             throw new BusinessException(ResultCode.PARAM_ERROR, "库存必须大于 0");
@@ -121,8 +128,10 @@ public class AdminService {
         Long goodsId = activity.getGoodsId();
         orderInfoMapper.delete(new LambdaQueryWrapper<OrderInfo>().eq(OrderInfo::getGoodsId, goodsId));
         miaoshaOrderMapper.delete(new LambdaQueryWrapper<MiaoshaOrder>().eq(MiaoshaOrder::getGoodsId, goodsId));
-        activity.setStockCount(stock);
+        stockFlowMapper.delete(new LambdaQueryWrapper<StockFlow>().eq(StockFlow::getGoodsId, goodsId));
         activity.setTotalStock(stock);
+        activity.setWithHoldQuantity(stock);
+        activity.setRemainQuantity(stock);
         if (dto != null && dto.getStartDate() != null) {
             activity.setStartDate(dto.getStartDate());
         }
@@ -134,7 +143,7 @@ public class AdminService {
         }
         miaoshaGoodsMapper.updateById(activity);
         miaoshaService.resetActivityRuntime(goodsId, stock);
-        log.info("管理员重置秒杀活动 id={} goodsId={} stock={}", id, goodsId, stock);
+        log.info("管理员重置秒杀活动 id={} goodsId={} stock={}（双字段库存与流水已重置）", id, goodsId, stock);
         return miaoshaService.getMiaoshaDetail(goodsId);
     }
 }

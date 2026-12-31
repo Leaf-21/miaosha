@@ -12,6 +12,7 @@
 ![MySQL](https://img.shields.io/badge/MySQL-8.2-4479A1)
 ![Redis](https://img.shields.io/badge/Redis-5.0.14-DC382D)
 ![Kafka](https://img.shields.io/badge/Kafka-3.8.1%20KRaft-231F20)
+![Vue](https://img.shields.io/badge/Vue-3.5%20%2B%20Vite%20%2B%20TS-42B883)
 ![Tests](https://img.shields.io/badge/tests-7%2F7%20passed-brightgreen)
 ![Stress](https://img.shields.io/badge/stress-500%20users%20PASS-brightgreen)
 
@@ -64,7 +65,7 @@
 **技术栈**
 
 - **后端**：JDK 21 · Spring Boot 3.5.13 · MyBatis-Plus 3.5.9 · MySQL 8.2 · Redis 5.0.14（Lettuce）· **Kafka 3.8.1（KRaft 单节点）** · Maven Wrapper 3.9.14
-- **前端**：原生 HTML / CSS / JS，由 Spring Boot 直接托管，无构建步骤；数字字体 Bebas Neue（SIL OFL，自托管）
+- **前端**：**Vue 3.5 + Vite 6 + TypeScript + Pinia + Vue Router（history 模式）**，源码在 `frontend/`，构建产物输出到 Spring Boot 静态资源目录；组件化：`LotCard`、`CountdownClock`、`StatusStamp`、`StockTicks`、`BaseModal`、`EmptyState` 等；数字字体 Bebas Neue（SIL OFL，自托管）
 - **压测**：Node.js 零依赖脚本（原生 `fetch`）；测试：JUnit 5 + Spring Boot Test
 
 ---
@@ -140,7 +141,7 @@ sequenceDiagram
 | JDK | 21（已配置 `JAVA_HOME`） |
 | MySQL | 8.2（默认读取 `D:/mysql-8.2.0-winx64`，可用环境变量 `MYSQL_BASEDIR` 覆盖） |
 | Kafka | 3.8.1：由 `setup-infra.sh` 自动下载到 `.local/kafka`（约 121MB，华为云镜像优先），无需手工安装 |
-| Node.js | 18+（仅压测脚本需要） |
+| Node.js | 18+（压测脚本与前端构建需要；仅运行已构建版本不需要） |
 
 > 首次构建会自动从 Maven 中央仓库下载依赖。8080 端口常被其它程序占用，本项目后端默认使用 **8088**。
 
@@ -177,6 +178,32 @@ bash scripts/start-backend.sh
 
 登录 → 点 iPhone 17 Pro 的「立即抢购」→「立即秒杀」→ 输入图片中的算术题答案（如 `7 + 8 = ?` 填 `15`）→ 秒杀成功弹窗 → 去支付 → 订单页「去支付」→ 状态变为「已支付」。
 管理员登录后，在「管理后台」底部可点「立即对账（Redis ↔ DB）」查看差异报告。
+
+### 前端开发（Vue 3 + Vite + TypeScript）
+
+前端源码位于 `frontend/`，构建产物已输出并提交在 `backend/src/main/resources/static/`（`index.html` + `assets/` + `img/` + `fonts/`），因此**直接启动后端即可运行，无需 Node**。修改前端时：
+
+```bash
+cd frontend
+npm install
+npm run dev          # 开发模式：http://127.0.0.1:5173（/api 代理到 127.0.0.1:8088，需后端已启动）
+npm run type-check   # vue-tsc 类型检查
+npm run build        # 构建并输出到 backend/src/main/resources/static/（清空并重写该目录）
+```
+
+前端路由（history 模式）：`/` 秒杀场次、`/login`、`/detail/:goodsId`、`/order`、`/admin`；后端 `SpaForwardController` 将这些路径刷新回退到 `index.html`。目录结构：
+
+```text
+frontend/
+├── package.json  vite.config.ts  tsconfig.json  index.html
+├── public/                    # img/（商品图版）、fonts/（Bebas Neue + OFL）、favicon.svg
+└── src/
+    ├── main.ts  App.vue  router/  stores/（auth、toast）
+    ├── lib/                   # api.ts（fetch 封装 + 401 跳转）、types.ts、format.ts、useNow.ts
+    ├── styles/main.css        # 「LOT · 限时拍卖」白底视觉系统
+    ├── components/            # AppHeader、LotCard、CountdownClock、StatusStamp、StockTicks、BaseModal、EmptyState、ToastHost
+    └── views/                 # HomeView、DetailView、LoginView、OrderView、AdminView
+```
 
 ### 停止服务
 
@@ -278,8 +305,9 @@ miaosha/
         ├── main/resources/
         │   ├── application.yml  application-test.yml
         │   ├── lua/           # stock_deduct.lua、stock_restore.lua、rate_limit.lua
-        │   └── static/        # 5 个 HTML 页面 + css/ js/ img/ fonts/
+        │   └── static/        # 前端构建产物：index.html + assets/（Vue 打包）+ img/ + fonts/ + favicon.svg
         └── test/java/com/miaosha/   # MiaoshaIntegrationTest（6 个）、AccessLimitTest（1 个）
+frontend/                      # Vue 3 + Vite + TypeScript 前端工程（源码 + 构建到 backend static）
 ```
 
 ---

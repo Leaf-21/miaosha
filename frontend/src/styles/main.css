@@ -850,6 +850,7 @@ table.tbl tbody tr:last-child td { border-bottom: none; }
   color: var(--text-3);
 }
 .empty svg { width: 34px; height: 34px; stroke: var(--text-3); fill: none; stroke-width: 1.5; }
+.empty-icon { display: inline-flex; }
 .empty-title { font-size: 15px; font-weight: 600; color: var(--text-2); }
 .empty-desc { font-size: 13px; }
 .empty .btn { margin-top: 8px; }

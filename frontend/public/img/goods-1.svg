@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300" viewBox="0 0 400 300">
+  <rect width="400" height="300" fill="#f7f6f2"/>
+  <rect x="14" y="14" width="372" height="272" fill="none" stroke="#c9a23a" stroke-opacity="0.8" stroke-width="1"/>
+  <path d="M14 36 V14 H36" fill="none" stroke="#b98a12" stroke-width="2"/>
+  <path d="M364 14 H386 V36" fill="none" stroke="#b98a12" stroke-width="2"/>
+  <path d="M14 264 V286 H36" fill="none" stroke="#b98a12" stroke-width="2"/>
+  <path d="M364 286 H386 V264" fill="none" stroke="#b98a12" stroke-width="2"/>
+  <text x="200" y="138" font-size="104" text-anchor="middle" dominant-baseline="central">📱</text>
+  <text x="34" y="252" font-family="'Microsoft YaHei', 'PingFang SC', Arial, sans-serif" font-size="23" font-weight="700" fill="#17191e">iPhone 17 Pro</text>
+  <rect x="34" y="264" width="92" height="4" fill="#d9351c"/>
+</svg>

@@ -1,127 +1,14 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>秒杀场次 - 秒杀系统</title>
-  <link rel="stylesheet" href="/css/app.css">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <title>秒杀系统</title>
+  <script type="module" crossorigin src="/assets/index-DYiDf71_.js"></script>
+  <link rel="stylesheet" crossorigin href="/assets/index-lO29lbNB.css">
 </head>
 <body>
-<div class="container">
-  <section class="hero">
-    <div>
-      <h1>限时秒杀
-        <span class="hero-seal" aria-hidden="true"><span>落</span><span>槌</span><span>即</span><span>止</span></span>
-      </h1>
-      <p>每件拍品每人限购 1 件。秒杀成功后请在 30 分钟内完成支付，超时订单自动取消并释放库存。</p>
-    </div>
-    <div class="hero-stats">
-      <div class="stat"><span class="stat-num" id="statOngoing">0</span><span class="stat-label">场进行中</span></div>
-      <div class="stat"><span class="stat-num" id="statUpcoming">0</span><span class="stat-label">场即将开始</span></div>
-      <div class="stat"><span class="stat-num" id="statEnded">0</span><span class="stat-label">场已结束</span></div>
-    </div>
-  </section>
-
-  <div id="goodsGrid" class="goods-grid"></div>
-</div>
-
-<script src="/js/api.js"></script>
-<script src="/js/common.js"></script>
-<script>
-  renderHeader('index');
-  let items = [];
-
-  async function load() {
-    const grid = document.getElementById('goodsGrid');
-    grid.innerHTML = '<div class="empty"><div class="empty-title">正在加载秒杀场次...</div></div>';
-    const res = await API.get('/api/miaosha/list');
-    if (res.code !== 0) {
-      grid.innerHTML = emptyHtml('bag', '暂时无法加载秒杀场次', res.message || '请稍后重试');
-      return;
-    }
-    items = res.data || [];
-    renderStats();
-    render();
-  }
-
-  function renderStats() {
-    document.getElementById('statOngoing').textContent = items.filter(i => i.status === 1).length;
-    document.getElementById('statUpcoming').textContent = items.filter(i => i.status === 0).length;
-    document.getElementById('statEnded').textContent = items.filter(i => i.status === 2).length;
-  }
-
-  function render() {
-    const grid = document.getElementById('goodsGrid');
-    if (!items.length) {
-      grid.innerHTML = emptyHtml('bag', '暂无秒杀场次', '新的拍品正在筹备中，请稍后再来');
-      return;
-    }
-    grid.innerHTML = items.map((it) => {
-      const st = statusInfo(it.status);
-      const total = Math.max(0, it.totalStock || 0);
-      const stock = Math.max(0, it.stockCount || 0);
-      const sold = Math.max(0, total - stock);
-      const soldOut = it.status === 1 && stock <= 0;
-      const soldPercent = total > 0 ? Math.min(100, Math.round(sold / total * 100)) : 0;
-      const stampCls = soldOut ? 'stamp-soldout' : st.stamp;
-      const stampText = soldOut ? '已售罄' : st.text;
-      let btnText = '查看详情';
-      let btnCls = 'btn-outline';
-      if (it.status === 1 && !soldOut) { btnText = '立即抢购'; btnCls = 'btn-primary'; }
-      else if (it.status === 1 && soldOut) { btnText = '已售罄'; btnCls = 'btn-muted'; }
-      else if (it.status === 2) { btnCls = 'btn-muted'; }
-      const clockLabel = it.status === 1 ? '距结束' : it.status === 0 ? '距开始' : '已结束';
-      return `
-      <article class="lot-card">
-        <div class="lot-head">
-          <span class="lot-no"><small>LOT</small>${String(it.id).padStart(2, '0')}</span>
-          <span class="stamp ${stampCls}">${stampText}</span>
-        </div>
-        <a class="lot-cover" href="/detail.html?goodsId=${it.goodsId}" aria-label="${escapeHtml(it.goodsName)}">
-          <img src="${escapeHtml(it.goodsImg || '/img/goods-1.svg')}" alt="${escapeHtml(it.goodsName)}">
-        </a>
-        <div class="lot-body">
-          <h3 class="lot-name">${escapeHtml(it.goodsName)}</h3>
-          <p class="lot-sub">${escapeHtml(it.goodsTitle || '')}</p>
-          <div class="lot-price">
-            <span class="now">${priceNum(it.miaoshaPrice)}</span>
-            <span class="old">${formatPrice(it.goodsPrice)}</span>
-            <span class="save">省 ${formatPrice(it.goodsPrice - it.miaoshaPrice)}</span>
-          </div>
-          <div class="stock-row"><span>已抢 <b>${sold}</b> 件</span><span>余 <b>${stock}</b> / ${total}</span></div>
-          <div class="ticks" aria-hidden="true"><i style="width:${soldPercent}%"></i></div>
-          <div class="lot-clock ${it.status === 2 ? 'ended' : ''}" data-clock="${it.goodsId}">
-            <span class="k">${clockLabel}</span>
-            <span class="v">--:--:--</span>
-          </div>
-          <a class="btn btn-block ${btnCls}" href="/detail.html?goodsId=${it.goodsId}">${btnText}</a>
-        </div>
-      </article>`;
-    }).join('');
-    tick();
-  }
-
-  function tick() {
-    const now = Date.now();
-    document.querySelectorAll('.lot-clock[data-clock]').forEach(el => {
-      const it = items.find(x => String(x.goodsId) === el.dataset.clock);
-      if (!it) return;
-      const v = el.querySelector('.v');
-      const k = el.querySelector('.k');
-      if (it.status === 2) {
-        el.classList.add('ended');
-        k.textContent = '已结束';
-        return;
-      }
-      const target = it.status === 0 ? it.startTime : it.endTime;
-      const remain = Math.max(0, Math.floor((target - now) / 1000));
-      v.textContent = formatCountdown(remain);
-      el.classList.toggle('urgent', it.status === 1 && remain <= 600);
-    });
-  }
-
-  setInterval(tick, 1000);
-  load();
-</script>
+  <div id="app"></div>
 </body>
 </html>

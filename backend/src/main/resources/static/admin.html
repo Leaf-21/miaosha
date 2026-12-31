@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>管理后台 - 秒杀系统</title>
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+<div class="container">
+  <div class="page-title">管理后台</div>
+  <div class="page-sub">新增商品 / 创建秒杀活动 / 重置活动库存（重置会清空该商品历史订单，用于压测与演示）</div>
+  <div id="adminRoot"></div>
+</div>
+
+<script src="/js/api.js"></script>
+<script src="/js/common.js"></script>
+<script>
+  renderHeader('admin');
+
+  const user = API.getUser();
+  const isAdmin = user && user.role === 1;
+  let activities = [];
+
+  function el(id) { return document.getElementById(id); }
+
+  function toInputDate(date) {
+    const p = (n) => String(n).padStart(2, '0');
+    return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}T${p(date.getHours())}:${p(date.getMinutes())}`;
+  }
+
+  function toDateTime(v) {
+    if (!v) return null;
+    return v.replace('T', ' ') + ':00';
+  }
+
+  function init() {
+    if (!isAdmin) {
+      el('adminRoot').innerHTML = `
+        <div class="card empty">
+          <div class="icon">🔒</div>
+          仅管理员可访问，请使用管理员账号 <code>admin / admin123</code> 登录
+          <br><br><a class="btn btn-primary" href="/login.html?redirect=%2Fadmin.html">去登录</a>
+        </div>`;
+      return;
+    }
+    const now = new Date();
+    const end = new Date(now.getTime() + 24 * 3600 * 1000);
+    const hourLater = new Date(now.getTime() + 3600 * 1000);
+    el('adminRoot').innerHTML = `
+      <div class="admin-grid">
+        <div class="card panel">
+          <h3>➕ 新增商品</h3>
+          <form onsubmit="createGoods(event)">
+            <div class="form-group"><label>商品名称</label><input id="gName" required maxlength="128" placeholder="例如：XX 旗舰手机"></div>
+            <div class="form-group"><label>商品标题</label><input id="gTitle" maxlength="255" placeholder="一句话卖点"></div>
+            <div class="form-row">
+              <div class="form-group"><label>原价（元）</label><input id="gPrice" type="number" step="0.01" min="0.01" required placeholder="1999"></div>
+              <div class="form-group"><label>总库存</label><input id="gStock" type="number" min="1" required placeholder="100"></div>
+            </div>
+            <div class="form-group"><label>商品图片</label>
+              <select id="gImg">
+                <option value="/img/goods-1.svg">默认图片 1（手机）</option>
+                <option value="/img/goods-2.svg">默认图片 2（相机）</option>
+                <option value="/img/goods-3.svg">默认图片 3（平板）</option>
+                <option value="/img/goods-4.svg">默认图片 4（耳机）</option>
+                <option value="/img/goods-5.svg">默认图片 5（键盘）</option>
+                <option value="/img/goods-6.svg">默认图片 6（手表）</option>
+              </select>
+            </div>
+            <div class="form-group"><label>商品详情</label><textarea id="gDetail" placeholder="商品描述"></textarea></div>
+            <button class="btn btn-primary btn-block" type="submit" id="createGoodsBtn">保存商品</button>
+          </form>
+        </div>
+
+        <div class="card panel">
+          <h3>➕ 新增秒杀活动</h3>
+          <form onsubmit="createMiaosha(event)">
+            <div class="form-group"><label>选择商品</label><select id="msGoodsId" required></select></div>
+            <div class="form-row">
+              <div class="form-group"><label>秒杀价（元）</label><input id="msPrice" type="number" step="0.01" min="0.01" required placeholder="999"></div>
+              <div class="form-group"><label>秒杀库存</label><input id="msStock" type="number" min="1" required placeholder="50"></div>
+            </div>
+            <div class="form-row">
+              <div class="form-group"><label>开始时间</label><input id="msStart" type="datetime-local" value="${toInputDate(now)}" required></div>
+              <div class="form-group"><label>结束时间</label><input id="msEnd" type="datetime-local" value="${toInputDate(end)}" required></div>
+            </div>
+            <div style="color:var(--text-light);font-size:12px;margin-bottom:12px">一个商品同一时间只能有一个秒杀活动；创建后自动预热 Redis 库存。</div>
+            <button class="btn btn-primary btn-block" type="submit" id="createMiaoshaBtn">创建并预热</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="card panel" style="margin-top:20px">
+        <h3>📋 秒杀活动列表</h3>
+        <div class="table-wrap">
+          <table class="tbl">
+            <thead>
+              <tr><th>ID</th><th>商品</th><th>秒杀价</th><th>剩余 / 总库存</th><th>状态</th><th>活动时间</th><th>重置库存</th></tr>
+            </thead>
+            <tbody id="activityBody"><tr><td colspan="7">加载中...</td></tr></tbody>
+          </table>
+        </div>
+        <div style="color:var(--text-light);font-size:12px;margin-top:10px">
+          提示：重置库存会清空该商品的订单记录、已购标记与秒杀结果缓存，并把 Redis 库存重置为指定值。压测前可先将库存重置为 100。
+        </div>
+      </div>`;
+    loadGoods();
+    loadActivities();
+  }
+
+  async function loadGoods() {
+    const res = await API.get('/api/goods/list');
+    if (res.code !== 0) { toast(res.message || '加载商品失败', 'error'); return; }
+    el('msGoodsId').innerHTML = (res.data || []).map(g =>
+      `<option value="${g.id}">${g.id} - ${escapeHtml(g.goodsName)}（原价 ¥${Number(g.goodsPrice).toFixed(2)}）</option>`).join('');
+  }
+
+  async function loadActivities() {
+    const res = await API.get('/api/admin/miaosha/list');
+    const tbody = el('activityBody');
+    if (res.code !== 0) {
+      tbody.innerHTML = `<tr><td colspan="7">${escapeHtml(res.message)}</td></tr>`;
+      return;
+    }
+    activities = res.data || [];
+    if (!activities.length) {
+      tbody.innerHTML = '<tr><td colspan="7">暂无秒杀活动</td></tr>';
+      return;
+    }
+    tbody.innerHTML = activities.map(a => {
+      const st = statusInfo(a.status);
+      const soldOut = a.status === 1 && a.stockCount <= 0;
+      return `
+      <tr>
+        <td>${a.id}</td>
+        <td class="wrap">${escapeHtml(a.goodsName)} <span style="color:var(--text-light)">#${a.goodsId}</span></td>
+        <td>${formatPrice(a.miaoshaPrice)}</td>
+        <td>${Math.max(0, a.stockCount)} / ${a.totalStock}</td>
+        <td><span class="badge ${soldOut ? 'badge-soldout' : st.badge}" style="position:static;display:inline-block">${soldOut ? '已售罄' : st.text}</span></td>
+        <td class="wrap" style="font-size:12px;color:var(--text-secondary)">${escapeHtml(a.startDate)}<br>~ ${escapeHtml(a.endDate)}</td>
+        <td>
+          <input class="inline-input" id="resetStock-${a.id}" type="number" min="1" placeholder="库存" value="100">
+          <button class="btn btn-danger btn-sm" onclick="resetActivity(${a.id})">重置</button>
+        </td>
+      </tr>`;
+    }).join('');
+  }
+
+  async function createGoods(e) {
+    e.preventDefault();
+    const btn = el('createGoodsBtn');
+    btn.disabled = true;
+    const res = await API.post('/api/admin/goods', {
+      goodsName: el('gName').value.trim(),
+      goodsTitle: el('gTitle').value.trim(),
+      goodsImg: el('gImg').value,
+      goodsDetail: el('gDetail').value.trim(),
+      goodsPrice: Number(el('gPrice').value),
+      goodsStock: Number(el('gStock').value)
+    });
+    btn.disabled = false;
+    if (res.code === 0) {
+      toast('商品已创建：' + res.data.goodsName, 'success');
+      e.target.reset();
+      loadGoods();
+    } else {
+      toast(res.message || '创建失败', 'error');
+    }
+  }
+
+  async function createMiaosha(e) {
+    e.preventDefault();
+    const startDate = toDateTime(el('msStart').value);
+    const endDate = toDateTime(el('msEnd').value);
+    const btn = el('createMiaoshaBtn');
+    btn.disabled = true;
+    const res = await API.post('/api/admin/miaosha', {
+      goodsId: Number(el('msGoodsId').value),
+      miaoshaPrice: Number(el('msPrice').value),
+      stockCount: Number(el('msStock').value),
+      startDate,
+      endDate
+    });
+    btn.disabled = false;
+    if (res.code === 0) {
+      toast('秒杀活动已创建并预热库存', 'success');
+      el('msPrice').value = '';
+      el('msStock').value = '';
+      loadActivities();
+    } else {
+      toast(res.message || '创建失败', 'error');
+    }
+  }
+
+  async function resetActivity(id) {
+    const stock = Number(el('resetStock-' + id).value);
+    if (!stock || stock < 1) {
+      toast('请输入大于 0 的重置库存', 'error');
+      return;
+    }
+    if (!confirm(`确认重置活动 #${id}？将清空该商品所有订单并把库存重置为 ${stock}。`)) return;
+    const res = await API.post(`/api/admin/miaosha/${id}/reset`, { stock });
+    if (res.code === 0) {
+      toast(`活动已重置，库存 ${stock}`, 'success');
+      loadActivities();
+      loadGoods();
+    } else {
+      toast(res.message || '重置失败', 'error');
+    }
+  }
+
+  init();
+</script>
+</body>
+</html>

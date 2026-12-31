@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>秒杀抢购 - 秒杀系统</title>
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+<div class="container">
+  <div class="page-title">⚡ 限时秒杀</div>
+  <div class="page-sub">正品好物 · 限时低价 · 每人限购 1 件；秒杀成功后请在 30 分钟内完成支付，超时订单自动取消</div>
+  <div id="goodsGrid" class="goods-grid">
+    <div class="empty" style="grid-column:1/-1"><div class="icon">⏳</div>加载中...</div>
+  </div>
+</div>
+
+<script src="/js/api.js"></script>
+<script src="/js/common.js"></script>
+<script>
+  renderHeader('index');
+  let items = [];
+
+  async function load() {
+    const res = await API.get('/api/miaosha/list');
+    if (res.code !== 0) {
+      document.getElementById('goodsGrid').innerHTML =
+        `<div class="empty" style="grid-column:1/-1"><div class="icon">⚠️</div>${escapeHtml(res.message)}</div>`;
+      return;
+    }
+    items = res.data || [];
+    render();
+  }
+
+  function render() {
+    const grid = document.getElementById('goodsGrid');
+    if (!items.length) {
+      grid.innerHTML = '<div class="empty" style="grid-column:1/-1"><div class="icon">🛍️</div>暂无秒杀活动</div>';
+      return;
+    }
+    grid.innerHTML = items.map((it) => {
+      const st = statusInfo(it.status);
+      const total = Math.max(0, it.totalStock || 0);
+      const stock = Math.max(0, it.stockCount || 0);
+      const sold = Math.max(0, total - stock);
+      const soldOut = it.status === 1 && stock <= 0;
+      const soldPercent = total > 0 ? Math.min(100, Math.round(sold / total * 100)) : 0;
+      const btnText = it.status === 1 ? (soldOut ? '已售罄' : '立即抢购') : it.status === 0 ? '查看详情' : '已结束';
+      return `
+      <div class="goods-card">
+        <div class="goods-cover">
+          <img src="${escapeHtml(it.goodsImg || '/img/goods-1.svg')}" alt="${escapeHtml(it.goodsName)}">
+          <span class="badge ${soldOut ? 'badge-soldout' : st.badge}">${soldOut ? '已售罄' : st.text}</span>
+        </div>
+        <div class="goods-body">
+          <div class="goods-name">${escapeHtml(it.goodsName)}</div>
+          <div class="goods-title">${escapeHtml(it.goodsTitle || '')}</div>
+          <div class="price-row">
+            <span class="price-now"><small>¥</small>${Number(it.miaoshaPrice).toFixed(0)}</span>
+            <span class="price-old">${formatPrice(it.goodsPrice)}</span>
+          </div>
+          <div class="stock-text"><span>已抢 ${sold} 件</span><span>仅剩 ${stock} 件</span></div>
+          <div class="stock-bar"><i style="width:${soldPercent}%"></i></div>
+          <div class="goods-foot">
+            <div class="countdown-line">
+              <span class="label">${it.status === 1 ? '距结束' : it.status === 0 ? '距开始' : '状态'}</span>
+              <span class="countdown ${it.status === 2 ? 'ended' : ''}" data-goods="${it.goodsId}">--:--:--</span>
+            </div>
+            <a class="btn btn-primary btn-block" href="/detail.html?goodsId=${it.goodsId}">${btnText}</a>
+          </div>
+        </div>
+      </div>`;
+    }).join('');
+    tick();
+  }
+
+  function tick() {
+    const now = Date.now();
+    document.querySelectorAll('.countdown[data-goods]').forEach(el => {
+      const it = items.find(x => String(x.goodsId) === el.dataset.goods);
+      if (!it) return;
+      if (it.status === 2) {
+        el.textContent = '已结束';
+        return;
+      }
+      const target = it.status === 0 ? it.startTime : it.endTime;
+      const remain = Math.max(0, Math.floor((target - now) / 1000));
+      el.textContent = formatCountdown(remain);
+    });
+  }
+
+  setInterval(tick, 1000);
+  load();
+</script>
+</body>
+</html>

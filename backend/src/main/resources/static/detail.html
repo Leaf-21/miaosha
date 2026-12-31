@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>秒杀详情 - 秒杀系统</title>
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+<div class="container">
+  <div id="detailRoot">
+    <div class="empty"><div class="icon">⏳</div>加载中...</div>
+  </div>
+</div>
+
+<!-- 验证码弹窗 -->
+<div class="modal-mask" id="captchaModal">
+  <div class="modal">
+    <h3>🛡️ 安全验证</h3>
+    <div class="hint">请计算图片中的算式并输入答案，验证通过后获取本次秒杀地址</div>
+    <div class="captcha-box">
+      <img id="captchaImg" alt="验证码" title="点击刷新" onclick="refreshCaptcha()">
+      <input id="captchaInput" placeholder="输入计算结果" maxlength="3" inputmode="numeric"
+             onkeydown="if (event.key === 'Enter') submitCaptcha()">
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-outline" onclick="closeCaptcha()">取消</button>
+      <button class="btn btn-primary" id="captchaSubmitBtn" onclick="submitCaptcha()">确认秒杀</button>
+    </div>
+  </div>
+</div>
+
+<!-- 结果弹窗 -->
+<div class="modal-mask" id="resultModal">
+  <div class="modal">
+    <div class="order-result" id="resultBody"></div>
+    <div class="modal-actions" id="resultActions"></div>
+  </div>
+</div>
+
+<script src="/js/api.js"></script>
+<script src="/js/common.js"></script>
+<script>
+  renderHeader('index');
+
+  const goodsId = new URLSearchParams(location.search).get('goodsId') || '1';
+  let detail = null;
+  let captchaId = '';
+  let pollTimer = null;
+  let pollCount = 0;
+  let reloading = false;
+
+  function el(id) { return document.getElementById(id); }
+
+  async function loadDetail(silent) {
+    const res = await API.get('/api/miaosha/detail/' + goodsId);
+    if (res.code !== 0) {
+      if (!silent) {
+        el('detailRoot').innerHTML =
+          `<div class="empty"><div class="icon">⚠️</div>${escapeHtml(res.message)}<br><br><a class="btn btn-outline" href="/index.html">返回秒杀列表</a></div>`;
+      }
+      return;
+    }
+    detail = res.data;
+    renderDetail();
+  }
+
+  function renderDetail() {
+    const d = detail;
+    const st = statusInfo(d.status);
+    const total = Math.max(0, d.totalStock || 0);
+    const stock = Math.max(0, d.stockCount || 0);
+    const sold = Math.max(0, total - stock);
+    const soldPercent = total > 0 ? Math.min(100, Math.round(sold / total * 100)) : 0;
+    const soldOut = d.status === 1 && stock <= 0;
+    let btnLabel = '秒杀已结束';
+    let btnDisabled = true;
+    if (d.status === 1 && !soldOut) { btnLabel = '⚡ 立即秒杀'; btnDisabled = false; }
+    else if (d.status === 1 && soldOut) { btnLabel = '已售罄'; }
+    else if (d.status === 0) { btnLabel = '即将开始'; }
+
+    el('detailRoot').innerHTML = `
+      <a href="/index.html" style="color:var(--text-secondary);font-size:13px">← 返回秒杀列表</a>
+      <div class="detail-wrap">
+        <div class="detail-cover"><img src="${escapeHtml(d.goodsImg || '/img/goods-1.svg')}" alt="${escapeHtml(d.goodsName)}"></div>
+        <div class="detail-info">
+          <div class="detail-name">${escapeHtml(d.goodsName)}</div>
+          <div class="detail-title">${escapeHtml(d.goodsTitle || '')}</div>
+          <div class="detail-price-box">
+            <span class="now"><small>¥</small>${Number(d.miaoshaPrice).toFixed(2)}</span>
+            <span class="old">${formatPrice(d.goodsPrice)}</span>
+            <span class="save">立省 ${formatPrice(d.goodsPrice - d.miaoshaPrice)}</span>
+          </div>
+          <div class="detail-meta">
+            <div class="meta-row"><span class="k">活动时间</span><span class="v">${escapeHtml(d.startDate)} ~ ${escapeHtml(d.endDate)}</span></div>
+            <div class="meta-row">
+              <span class="k">库存进度</span>
+              <span class="stock-text" style="flex:1"><span>已抢 ${sold} / ${total} 件</span><span>仅剩 ${stock} 件</span></span>
+            </div>
+            <div class="stock-bar"><i style="width:${soldPercent}%"></i></div>
+          </div>
+          <div class="detail-status-line">
+            <span class="st ${st.cls}">${soldOut ? '已售罄' : st.text}</span>
+            <span class="countdown-big" id="detailCountdown">--:--:--</span>
+          </div>
+          <div class="detail-actions">
+            <button class="btn btn-primary btn-lg" id="miaoshaBtn" ${btnDisabled ? 'disabled' : ''} onclick="openCaptcha()">${btnLabel}</button>
+            <a class="btn btn-outline btn-lg" href="/order.html">我的订单</a>
+          </div>
+          <div style="color:var(--text-light);font-size:12px">
+            秒杀流程：点击「立即秒杀」→ 输入图形验证码 → 获取隐藏秒杀地址 → 下单排队 → 自动查询结果
+          </div>
+        </div>
+      </div>
+      <div class="card detail-desc">
+        <h3>商品详情</h3>
+        <div>${escapeHtml(d.goodsDetail || '暂无详情')}</div>
+      </div>`;
+    tick();
+    if (d.status === 1 && !pollTimer) {
+      // 进行中：每 5 秒静默刷新库存
+      setTimeout(() => { if (!pollTimer) loadDetail(true); }, 5000);
+    }
+  }
+
+  function tick() {
+    if (!detail) return;
+    const cd = el('detailCountdown');
+    if (!cd) return;
+    if (detail.status === 2) {
+      cd.textContent = '已结束';
+      cd.style.color = 'var(--text-light)';
+      return;
+    }
+    const target = detail.status === 0 ? detail.startTime : detail.endTime;
+    const remain = Math.floor((target - Date.now()) / 1000);
+    if (remain <= 0) {
+      cd.textContent = '00:00:00';
+      if (!reloading) {
+        reloading = true;
+        setTimeout(() => { reloading = false; loadDetail(true); }, 800);
+      }
+      return;
+    }
+    cd.textContent = formatCountdown(remain);
+  }
+
+  // ---------- 验证码弹窗 ----------
+  function openCaptcha() {
+    if (!API.getToken()) {
+      toast('请先登录后再秒杀', 'error');
+      setTimeout(() => {
+        location.href = '/login.html?redirect=' + encodeURIComponent('/detail.html?goodsId=' + goodsId);
+      }, 500);
+      return;
+    }
+    if (!detail || detail.status !== 1 || detail.stockCount <= 0) {
+      toast('当前不可秒杀', 'error');
+      return;
+    }
+    el('captchaModal').classList.add('show');
+    refreshCaptcha();
+  }
+
+  function closeCaptcha() {
+    el('captchaModal').classList.remove('show');
+  }
+
+  async function refreshCaptcha() {
+    const res = await API.get('/api/miaosha/captcha?goodsId=' + goodsId);
+    if (res.code !== 0) {
+      toast(res.message || '获取验证码失败', 'error');
+      return;
+    }
+    captchaId = res.data.captchaId;
+    el('captchaImg').src = res.data.image;
+    el('captchaInput').value = '';
+    el('captchaInput').focus();
+  }
+
+  async function submitCaptcha() {
+    const code = el('captchaInput').value.trim();
+    if (!code) {
+      toast('请输入验证码答案', 'error');
+      return;
+    }
+    const btn = el('captchaSubmitBtn');
+    btn.disabled = true;
+    btn.textContent = '验证中...';
+    // 1) 校验验证码并换取隐藏秒杀地址
+    const pathRes = await API.post('/api/miaosha/path', {
+      goodsId: Number(goodsId),
+      captchaId,
+      captchaCode: code
+    });
+    btn.disabled = false;
+    btn.textContent = '确认秒杀';
+    if (pathRes.code !== 0) {
+      toast(pathRes.message || '验证失败', 'error');
+      if (pathRes.code === 1107) {
+        refreshCaptcha(); // 验证码错误：换一张
+      } else {
+        closeCaptcha();
+        loadDetail(true);
+      }
+      return;
+    }
+    closeCaptcha();
+    doMiaosha(pathRes.data);
+  }
+
+  // ---------- 秒杀 & 轮询结果 ----------
+  async function doMiaosha(path) {
+    showResult('⏳', '正在为你抢购...', '请求已发送，正在排队处理', '');
+    const res = await API.post('/api/miaosha/' + path + '/do_miaosha', { goodsId: Number(goodsId) });
+    if (res.code !== 0) {
+      if (res.code === 401) return; // API 层会跳转登录
+      showResult('😢', '秒杀失败', escapeHtml(res.message || '请稍后再试'),
+        '<button class="btn btn-primary" onclick="closeResult()">我知道了</button>');
+      loadDetail(true);
+      return;
+    }
+    pollCount = 0;
+    pollResult();
+  }
+
+  function pollResult() {
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(async () => {
+      pollCount++;
+      const res = await API.get('/api/miaosha/result?goodsId=' + goodsId);
+      if (res.code === 401) { pollTimer = null; return; }
+      if (res.code === 0 && res.data) {
+        if (res.data.status === 1) {
+          pollTimer = null;
+          showResult('🎉', '秒杀成功！',
+            `订单号：${Number(res.data.orderId)}，请在 30 分钟内完成支付`,
+            `<button class="btn btn-primary" onclick="location.href='/order.html'">去支付</button>
+             <button class="btn btn-outline" onclick="closeResult()">继续逛逛</button>`);
+          return;
+        }
+        if (res.data.status === 2) {
+          pollTimer = null;
+          showResult('😢', '秒杀失败', escapeHtml(res.data.reason || '很遗憾，下次再来'),
+            '<button class="btn btn-primary" onclick="closeResult()">我知道了</button>');
+          loadDetail(true);
+          return;
+        }
+      }
+      if (pollCount >= 25) {
+        pollTimer = null;
+        showResult('⏳', '仍在排队中', '当前抢购人数较多，可稍后在「我的订单」中查看结果',
+          `<button class="btn btn-primary" onclick="location.href='/order.html'">查看我的订单</button>
+           <button class="btn btn-outline" onclick="closeResult()">关闭</button>`);
+        return;
+      }
+      pollResult();
+    }, 500);
+  }
+
+  function showResult(icon, title, descHtml, actionsHtml) {
+    el('resultBody').innerHTML = `
+      <div class="icon">${icon}</div>
+      <div class="title">${escapeHtml(title)}</div>
+      <div class="desc">${descHtml}</div>`;
+    el('resultActions').innerHTML = actionsHtml || '';
+    el('resultModal').classList.add('show');
+  }
+
+  function closeResult() {
+    el('resultModal').classList.remove('show');
+    loadDetail(true);
+  }
+
+  setInterval(tick, 1000);
+  loadDetail();
+</script>
+</body>
+</html>

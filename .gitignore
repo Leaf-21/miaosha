@@ -1,0 +1,27 @@
+# 运行时数据（便携 Redis、项目专用 MySQL 数据目录、日志）
+.local/
+
+# Maven 构建产物
+backend/target/
+*.class
+*.jar
+*.war
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project
+
+# Node
+node_modules/
+npm-debug.log*
+
+# 日志与临时文件
+*.log
+*.tmp
+
+# ZCode 编辑器/会话产物
+.zcode/
